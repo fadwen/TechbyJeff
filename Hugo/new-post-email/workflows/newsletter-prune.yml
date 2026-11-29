@@ -1,0 +1,44 @@
+name: Remove unconfirmed signups
+# Deletes signups that were never confirmed from the SES contact list, a week after the
+# last attempt. The rules for what counts are at the top of
+# scripts/Remove-PendingContact.ps1.
+#
+# Off until two things exist: the repo variable NEWSLETTER_PRUNE set to on, and
+# AWS_PRUNE_ROLE_ARN naming a role this repo's main branch may assume that can list,
+# read and delete contacts. The send role cannot delete, on purpose, so this is a
+# separate role. A run by hand works without NEWSLETTER_PRUNE and defaults to a dry run.
+on:
+  schedule:
+    - cron: '23 11 * * 1'      # Mondays, 11:23 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Count what would be deleted, and delete nothing
+        type: boolean
+        default: true
+
+concurrency:
+  group: newsletter-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.NEWSLETTER_PRUNE == 'on')
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Sign in to AWS (SES)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_PRUNE_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Remove unconfirmed signups
+        shell: pwsh
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: ./scripts/Remove-PendingContact.ps1 -WhatIf:($env:DRY_RUN -eq 'true')

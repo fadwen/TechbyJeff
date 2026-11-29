@@ -1,0 +1,30 @@
+# The hugo.toml blocks that the subscribe pages and the feed fix need. Merge them into
+# your own hugo.toml; this file is not a complete site configuration.
+
+# ---- The feed carries posts, never pages ----
+# PaperMod's rss.xml takes every regular page on the site and drops only those with
+# hiddenInRss, so a top-level page dated today -- /about/, /resources/, the
+# /subscribe/ pages -- goes straight to the top of index.xml. That happened on
+# 2026-11-27: the five /subscribe/ pages went out as five "new posts" to every
+# feed reader, a Discord bot among them. '/*' matches each top-level content file
+# (content/about.md is '/about', content/subscribe-confirm.md is
+# '/subscribe-confirm') and never a post, which sits at '/posts/<slug>'.
+[[cascade]]
+  hiddenInRss = true
+  [cascade.target]
+    path = '/*'
+
+# ---- Signup form: Cloudflare Turnstile ----
+# The site key of the Turnstile widget on /subscribe/. It is public: it is written into
+# the page. Empty means no widget and no Cloudflare script, which is how the form ran
+# before. The matching secret is the SWA app setting TURNSTILE_SECRET, read by
+# /api/subscribe; the Function checks tokens only while that is set. Fill this in and
+# deploy it BEFORE setting the secret: a secret with no widget refuses every signup.
+[params.turnstile]
+  siteKey = ''
+
+# ---- Footer: the way back to /subscribe/ from every page ----
+# PaperMod renders footer.text through markdownify between the copyright and its
+# own credit line, so a plain Markdown link needs no override of footer.html.
+[params.footer]
+  text = '[Get new posts by email](/subscribe/)'
