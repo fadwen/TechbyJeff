@@ -1,0 +1,21 @@
+/* ---- Subscribe pages: content/subscribe*.md -------------------------------- *
+ * The email form and the confirm button POST to the SWA Functions in api/.
+ * The honeypot field is moved off-screen rather than display:none, because
+ * some bots skip fields that are not rendered at all. Messages start hidden
+ * and a few lines of inline script in each page reveal the one that applies. */
+.tbj-subscribe { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 24px 0 8px; }
+.tbj-subscribe label { flex-basis: 100%; font-size: 14px; color: var(--secondary); }
+.tbj-subscribe input[type="email"] {
+  flex: 1 1 260px; min-width: 0; padding: 10px 12px; font-size: 16px;
+  color: var(--primary); background: var(--entry); border: 1px solid var(--border); border-radius: 6px;
+}
+.tbj-subscribe input[type="email"]:focus { outline: 2px solid #846d8f; outline-offset: 1px; }
+.tbj-subscribe button, .tbj-confirm button {
+  padding: 10px 18px; font-size: 15px; font-weight: 600; color: #fff;
+  background: #846d8f; border: 0; border-radius: 6px; cursor: pointer;
+}
+.tbj-subscribe button:hover, .tbj-confirm button:hover { background: #6f5a79; }
+.tbj-subscribe .cf-turnstile { flex-basis: 100%; }
+.tbj-hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+.tbj-subscribe-note { font-size: 15px; color: var(--secondary); }
+.tbj-subscribe-note[hidden] { display: none; }

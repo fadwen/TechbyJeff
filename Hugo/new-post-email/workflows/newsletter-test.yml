@@ -1,0 +1,80 @@
+name: Send a post by email
+# Sends one already-live post through exactly the path a real post takes: the same
+# script, the same AWS role, the same SES contact list. Run it from the Actions tab.
+# It publishes nothing.
+#
+# mode self sends to NEWSLETTER_TEST_ADDRESS only and touches no other contact. The test
+# address must itself be an opted-in contact on the SES list, and while the SES account
+# is in the sandbox it must also be a verified identity.
+#
+# mode live sends to every opted-in contact. It is for a post the deploy should have
+# mailed and did not: one skipped as part of a bulk push, say. It refuses unless the repo
+# variable NEWSLETTER_MODE is live, so the off switch still switches everything off, and
+# it keeps the 14-day age limit.
+#
+# Either way a post goes to a contact once. To repeat a self test with the same post,
+# remove that slug from the "posts" map in the test contact's AttributesData first
+# (aws sesv2 update-contact, sending the rest of the attributes back with it), or pick
+# another post.
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: Slug of a live post (its filename under content/posts, without .md)
+        required: true
+        type: string
+      mode:
+        description: 'self: the test address only. live: every subscriber'
+        required: true
+        type: choice
+        default: self
+        options:
+          - self
+          - live
+
+# The deploy's email job uses the same group, so two sends never run at once. A group
+# holds one running job and one waiting, and a third that queues cancels the waiting
+# one: a run of this that waits behind a send can be cancelled by the next push's email
+# job, or cancel it. A cancelled run of this sent nothing; run it again.
+concurrency:
+  group: newsletter
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    # The AWS role trusts only this repo's main branch, so a run from any other ref
+    # would fail at sign-in anyway; this makes that explicit before it gets there.
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Sign in to AWS (SES)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_SEND_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Send
+        shell: pwsh
+        env:
+          SLUG: ${{ inputs.slug }}
+          MODE: ${{ inputs.mode }}
+          NEWSLETTER_MODE: ${{ vars.NEWSLETTER_MODE }}
+          NEWSLETTER_TEST_ADDRESS: ${{ secrets.NEWSLETTER_TEST_ADDRESS }}
+        run: |
+          if ($env:MODE -eq 'live') {
+              if ($env:NEWSLETTER_MODE -ne 'live') {
+                  Write-Output "::error::A live send needs the repo variable NEWSLETTER_MODE set to live; it is '$($env:NEWSLETTER_MODE)'. Nothing was sent."
+                  exit 1
+              }
+              ./scripts/Send-PostEmail.ps1 -Slug $env:SLUG -Mode live
+          }
+          else {
+              # -SkipAgeCheck: the point of a self test is to re-send a post that is
+              # already live, which is usually older than the 14 days a real send allows.
+              ./scripts/Send-PostEmail.ps1 -Slug $env:SLUG -Mode self -SkipAgeCheck
+          }

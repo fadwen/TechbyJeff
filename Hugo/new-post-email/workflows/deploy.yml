@@ -1,0 +1,134 @@
+name: Build and deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build_and_deploy:
+    runs-on: ubuntu-latest
+    # On the job, not the workflow: the email job below has its own group, so a long
+    # send never holds up the next deploy.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      # The signup Functions ship with the site, so their tests gate the deploy too.
+      # node_modules is removed afterwards: the deploy step installs the API's
+      # dependencies itself and should start from the same tree it always has.
+      - name: Test the signup API
+        working-directory: api
+        run: |
+          npm ci
+          npm test
+          rm -rf node_modules
+
+      # Build your site into ./public here. The blog this example comes from installs
+      # Hugo, checks its posts and builds a search index at this point; none of that is
+      # part of the example.
+      - name: Build
+        run: echo "Replace this step with your site build"
+
+      - name: Deploy to Azure Static Web Apps
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
+          action: upload
+          app_location: "public"
+          skip_app_build: true
+          # The signup Functions. The site is built above; the action builds only the
+          # API, installing api/package.json's dependencies from its lock file.
+          api_location: "api"
+
+  # New-post email. The repo variable NEWSLETTER_MODE switches it: unset or off skips
+  # this job and signs in to nothing; self sends only to NEWSLETTER_TEST_ADDRESS; live
+  # sends to every opted-in contact on the SES list. Only a post's FIRST publish counts
+  # -- live now, not live at the last run that succeeded -- so an edit or a takedown
+  # never mails anyone, and a push that published more than two posts at once is left out
+  # as a bulk edit (newly_published_by_push). The script adds its own guards (post age,
+  # email: false) and never sends a post to the same contact twice, so a re-run is safe.
+  #
+  # A job of its own so that a send that fails turns the run red without touching the
+  # deploy, which has already finished; so that only this job can ask AWS for a token;
+  # and so that sends queue behind each other, not behind deploys. It also runs on a
+  # manual run of this workflow: that is how a post gets mailed when its own push
+  # failed and was deployed by hand afterwards.
+  email:
+    name: Email subscribers
+    needs: build_and_deploy
+    if: github.ref == 'refs/heads/main' && contains(fromJSON('["self","live"]'), vars.NEWSLETTER_MODE)
+    runs-on: ubuntu-latest
+    # Shared with newsletter-test.yml, so two sends never run at once and race each
+    # other's per-contact records. A group holds one running job and one waiting: a
+    # third that queues cancels the waiting one, cancel-in-progress or not. If this job
+    # is the one cancelled, the run is not a success, so the next run of this workflow
+    # mails its posts; run it by hand to send them sooner.
+    concurrency:
+      group: newsletter
+      cancel-in-progress: false
+    # id-token lets the job sign in to AWS over OIDC with no stored key. actions: read
+    # lets it ask which earlier runs of this workflow succeeded. Listing any permission
+    # drops every unlisted one, so contents: read is here for checkout.
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # the search below compares against an earlier commit
+
+      - name: Find newly published posts
+        id: newposts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          # pick_base and newly_published, with the reasoning, are in this file.
+          source scripts/lib/published.sh
+          if ! runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=50" \
+                --jq '.workflow_runs[].head_sha'); then
+            echo "::warning::Could not list earlier runs; comparing against this push's own parent instead."
+            runs=""
+          fi
+          base=$(printf '%s\n' "$runs" | pick_base "$AFTER" "$BEFORE")
+          if [ -z "$base" ]; then
+            echo "No usable base commit (no earlier successful run, new branch or force push); not emailing."
+            exit 0
+          fi
+          echo "Comparing ${base} to ${AFTER}"
+          # Every run's head, whatever its outcome, marks where one push ended, so the
+          # bulk guard can count each push's posts on its own. Without them it would
+          # count everything since the base as one push and could skip a real post for
+          # good, so fail instead: the run goes red and the next one looks again.
+          if ! cuts=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?branch=main&per_page=100" \
+                --jq '.workflow_runs[].head_sha'); then
+            echo "::error::Could not list this workflow's runs to tell pushes apart; not emailing. The next run will look at these posts again."
+            exit 1
+          fi
+          slugs=$(printf '%s\n%s\n' "$cuts" "$BEFORE" | newly_published_by_push "$base" "$AFTER" 2 | xargs)
+          echo "Newly published: ${slugs:-none}"
+          echo "slugs=${slugs}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign in to AWS (SES)
+        if: steps.newposts.outputs.slugs != ''
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_SEND_ROLE_ARN }}
+          aws-region: us-west-2
+
+      # No continue-on-error: the script exits 1 when something it meant to send did
+      # not go out, and that should show.
+      - name: Email subscribers
+        if: steps.newposts.outputs.slugs != ''
+        shell: pwsh
+        env:
+          SLUGS: ${{ steps.newposts.outputs.slugs }}
+          NEWSLETTER_MODE: ${{ vars.NEWSLETTER_MODE }}
+          NEWSLETTER_TEST_ADDRESS: ${{ secrets.NEWSLETTER_TEST_ADDRESS }}
+        run: ./scripts/Send-PostEmail.ps1 -Slug $env:SLUGS -Mode $env:NEWSLETTER_MODE

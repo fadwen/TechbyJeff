@@ -1,0 +1,19 @@
+{{- /* The Cloudflare Turnstile widget for the form on /subscribe/. Site-owned, not a
+     theme override: the theme has no such file.
+
+     It renders nothing while params.turnstile.siteKey in hugo.toml is empty, so the
+     page and its requests are exactly as they were until the key is filled in. With a
+     key it emits the widget and Cloudflare's script, the one third-party script on
+     that page. The widget adds a hidden cf-turnstile-response field to the form it
+     sits in, which /api/subscribe checks against Cloudflare (api/src/lib/turnstile.js).
+
+     challenges.cloudflare.com has to be in script-src and frame-src of the CSP in
+     static/staticwebapp.config.json. Azure serves that header, not Hugo, so a widget
+     that works under `hugo server` proves nothing about it: check a real deploy.
+
+     No blank line may be emitted here. The shortcode sits inside a raw <form> block
+     in Markdown, and a blank line would end that block. */ -}}
+{{- with site.Params.turnstile -}}{{- with .siteKey -}}
+<div class="cf-turnstile" data-sitekey="{{ . }}" data-theme="auto"></div>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+{{- end -}}{{- end -}}

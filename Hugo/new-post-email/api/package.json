@@ -1,0 +1,17 @@
+{
+  "name": "new-post-email-api",
+  "private": true,
+  "description": "SWA managed Functions behind /subscribe/: signup and double opt-in for new-post email",
+  "type": "module",
+  "main": "src/functions/*.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sesv2": "^3.0.0",
+    "@azure/functions": "^4.0.0"
+  }
+}
