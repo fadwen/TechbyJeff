@@ -28,7 +28,8 @@ These rules apply to every `.ps1` and `.psm1` file.
   (`Get-Credential`, `Read-Host`) when a credential or value is missing. It fails with an error that
   names what is missing.
 - **SEC-06** Secrets and personal data MUST NOT be written to any stream, log, error message, or
-  file. This includes dumping `$PSBoundParameters` or a whole input object.
+  file. This includes dumping `$PSBoundParameters` or a whole input object. A file that exists to
+  hold a secret is a credential store (SEC-54, SEC-55).
 - **SEC-07** A `SecureString` MUST NOT be decrypted to plain text unless it is absolutely
   necessary. When it is, decrypt only during the method call that needs the value:
   `$connection.SetCredential($Credential.GetNetworkCredential())`.
@@ -48,7 +49,14 @@ These rules apply to every `.ps1` and `.psm1` file.
 - **SEC-11** Treat input from outside the script as untrusted, and validate it at every entry
   point. Constrain it at the parameter with an allow-list (`ValidateSet`, or an anchored
   `ValidatePattern`), not by removing bad characters. Sanitize data that an allow-list cannot
-  constrain before it reaches a path, a command, or a query (SEC-10, SEC-12, SEC-13).
+  constrain before it reaches a path, a command, or a query (SEC-10, SEC-12, SEC-13). This rule,
+  SEC-18, and SEC-19 cover input that the code puts into a command, a query, or a path that it
+  builds. A command line that the caller hands over to be run as given, such as an install
+  command under test, is passed whole to the program that runs it, without a token check or
+  sanitizing, when all of these hold: it runs with the caller's own rights and never across a
+  privilege boundary, the help says that the value is run as a command, and the code does not put
+  it into PowerShell that it builds itself (SEC-10). Passing the whole value as the command of
+  `cmd.exe /c` or `powershell.exe -Command` is the case this covers.
 - **SEC-12** Before using a path that comes from input, resolve it to a full path and confirm that it
   stays inside the folder it is allowed in.
 - **SEC-13** Send values to SQL, LDAP, and similar query languages as parameters. Input MUST NOT be
@@ -58,16 +66,18 @@ These rules apply to every `.ps1` and `.psm1` file.
 - **SEC-15** Access controls MUST follow the principle of least privilege. Code MUST NOT change the
   execution policy or require elevation that the task does not need. Declare a real need for
   elevation with `#requires -RunAsAdministrator`.
-- **SEC-16** Limit the length of text input such as a name, a path, or an address. A value longer
-  than 1000 characters MUST be rejected.
+- **SEC-16** Limit the length of text input such as a name, an ID, or an address. A value longer
+  than 1000 characters MUST be rejected. A path is not held to this limit: the platform sets its
+  own maximum, and a file-system command fails on a path longer than that.
 - **SEC-17** Check a file name that comes from input against
   `[System.IO.Path]::GetInvalidFileNameChars()`, and reject it when it contains one of them.
 - **SEC-18** Check input for common injection tokens, and reject a value that contains one: `;`,
   `&`, `|`, `<`, `>`, a backtick, `$(`, `Invoke-`, `iex`, `Remove-`, or `Format-`. An allow-list
   (SEC-11) that admits none of them already makes this check. The check never replaces SEC-10.
+  SEC-11 says which input it covers.
 - **SEC-19** Input that does not arrive through a parameter, such as a line of a file or a field of
   a reply, MUST be validated in the function body before it is used, by one helper function that
-  applies these checks.
+  applies these checks. SEC-11 says which input they cover.
 
 ### Security assessment
 
@@ -108,6 +118,13 @@ These rules apply to every `.ps1` and `.psm1` file.
   stored for: `Low`, `Medium`, `High`, or `Critical`. A credential that fails MUST NOT be stored.
 - **SEC-53** Store a credential with `Set-Secret` in a named vault, and record with `-Metadata` who
   stored it, when, and at which security level.
+- **SEC-54** Code that keeps a secret for later use MUST store it in a secret vault (SEC-53), or in
+  a file that only the current user has access to and that holds the secret encrypted. The help of
+  the command says what it stores and where.
+- **SEC-55** A credential MAY be written as plain text for a person to read only when all of these
+  hold: the code itself created the account, in a test environment; the caller asks for the file
+  with a parameter; only the current user has access to the file; and the help says what the file
+  holds. A credential of an account that the code did not create MUST NOT be written this way.
 
 ## Notes and examples
 
@@ -371,6 +388,13 @@ param(
 )
 ```
 
+A path parameter carries no length limit (SEC-16). Measured on PowerShell 7.6.10 and Windows
+PowerShell 5.1: a path of 40,000 characters fails with an error when it is read or written.
+
+**SEC-11.** The exception for a command line run as given rests on its rights: the user who
+supplies it could run it themselves. A service, a scheduled task, or an endpoint that runs a value
+from another account crosses a privilege boundary, and the rules apply in full there.
+
 **SEC-18, SEC-19.** One helper applies the checks to input that has no parameter. `-like` cannot
 make the token check: in a wildcard pattern a backtick escapes the next character, so the pattern
 for a backtick finds an asterisk and misses a backtick.
@@ -593,7 +617,7 @@ token of 16 or more. In a single-quoted string a quote character is written twic
 string. The password pattern also matches `$password = Get-Secret -Name Db`, so read a match before
 reporting it.
 
-### Secret vault (SEC-50 to SEC-53)
+### Secret vault and credential stores (SEC-50 to SEC-55)
 
 The `Get-Secret` call for SEC-50 is the sample under SEC-02 above.
 
@@ -630,3 +654,117 @@ if ($PSCmdlet.ShouldProcess($Name, 'Store credential')) {
 
 The help of `Set-Secret` says that a metadata value must be a string, an integer, or a `DateTime`,
 and that the call fails when the vault does not support metadata.
+
+**SEC-54, SEC-55.** SEC-06 is about a secret that leaks into output. A file that a command writes
+on purpose, because holding the secret is what the command is for, is a credential store, and these
+two rules say what it needs. A review reports such a file under them and not under SEC-06, and it
+still reports one that is not protected, or whose help does not say what it holds.
+
+A vault entry needs nothing more from SEC-54 than SEC-53 asks. A file needs both halves, the
+permissions and the encryption, and SEC-52 applies to a credential kept in it as it does to one
+kept in a vault.
+
+"Only the current user has access" means this. On Windows the file does not inherit permissions,
+and its access list has one entry, for the current user. A new file under the user profile
+inherits three, for `SYSTEM`, for `Administrators`, and for the user, and with them it does not
+meet the rule. An administrator can still take ownership of any file; no permission prevents that.
+On Linux and macOS the file mode is read and write for the owner only, `600`. Set the permissions
+before the secret is written, so that the secret is never on disk under those of the folder. The
+function below does that. It and its tests are files in the standards repository, under
+`standards/examples`:
+
+```powershell
+function New-PrivateFile {
+    <#
+    .SYNOPSIS
+    Creates a file that only the current user can read, before a secret is written to it.
+
+    .DESCRIPTION
+    Creates an empty file, or takes the file that is already there without changing its content,
+    and sets its permissions so that only the current user has access. On Windows the file stops
+    inheriting permissions and keeps one entry, for the current user. On Linux and macOS the file
+    mode becomes read and write for the owner only. The secret is written afterwards, so it is
+    never on disk under the permissions of the folder. A file that cannot be created or restricted
+    is a terminating error, and a file that this call created is then removed.
+
+    .PARAMETER LiteralPath
+    Path of the file. Wildcard characters are not expanded. The folder must exist.
+
+    .EXAMPLE
+    $storePath = New-PrivateFile -LiteralPath './service.credential.xml'
+    $credential | Export-Clixml -LiteralPath $storePath
+
+    Creates the file with access for the current user only, then writes the credential into it.
+
+    .INPUTS
+    None.
+
+    .OUTPUTS
+    System.String. The full path of the file.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$LiteralPath
+    )
+
+    $fullPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($LiteralPath)
+    if (-not $PSCmdlet.ShouldProcess($fullPath, 'Create a file that only the current user can read')) {
+        return
+    }
+
+    $onWindows = $PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows
+    $existed = [System.IO.File]::Exists($fullPath)
+    try {
+        # OpenOrCreate does not truncate, so a file that is already there keeps its content.
+        $stream = [System.IO.File]::Open(
+            $fullPath,
+            [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None)
+        $stream.Dispose()
+
+        if ($onWindows) {
+            $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $security = [System.Security.AccessControl.FileSecurity]::new()
+            # The first argument stops inheritance, and the second drops the inherited entries.
+            $security.SetAccessRuleProtection($true, $false)
+            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+                $currentUser,
+                [System.Security.AccessControl.FileSystemRights]::FullControl,
+                [System.Security.AccessControl.AccessControlType]::Allow)
+            $security.AddAccessRule($rule)
+            Set-Acl -LiteralPath $fullPath -AclObject $security -ErrorAction Stop
+        } else {
+            $ownerOnly = [System.IO.UnixFileMode]'UserRead, UserWrite'
+            [System.IO.File]::SetUnixFileMode($fullPath, $ownerOnly)
+        }
+    } catch {
+        if (-not $existed -and [System.IO.File]::Exists($fullPath)) {
+            [System.IO.File]::Delete($fullPath)
+        }
+        $PSCmdlet.ThrowTerminatingError($_)
+    }
+
+    $fullPath
+}
+```
+
+Run on Windows with PowerShell 7.6.10 and Windows PowerShell 5.1, and on Linux and macOS with
+PowerShell 7.6: a file made with `Set-Content` alone is open to more than the current user, the
+function leaves the one entry or the mode `600`, and `Export-Clixml`, `Set-Content`, and
+`[System.IO.File]::WriteAllText()` into the file afterwards keep that.
+
+`Export-Clixml` of a `PSCredential` holds the password encrypted on Windows only. It uses the
+Data Protection API there, so only the same user on the same computer can read the file back: a
+file made on one computer does not open on another. Measured on Windows with both versions, the
+file holds neither the password nor its encoding, and `Import-Clixml` by the same user returns it.
+On Linux and macOS the file holds the password as the hexadecimal digits of its UTF-16
+characters, which is encoded and not encrypted. Microsoft's help for the cmdlet says so, and it
+was measured with PowerShell 7.6 on both. Such a file does not meet SEC-54 there, whatever its
+permissions: use a secret vault.
+
+SEC-55 is for a tool that builds a test environment and has to hand a person the passwords of the
+accounts it made. It is the caller's choice in every run, so the parameter has no default that
+writes the file.
