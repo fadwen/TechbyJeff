@@ -17,6 +17,12 @@ loaded. Every rule has an ID such as `ERR-10`; cite it.
    when that file exists, and the existing tests. Include what they report.
 3. Read the code for what tools cannot see, in this order:
    1. Correctness: logic errors, unhandled failure paths, wrong assumptions about a command's output.
+      A lookup whose error is discarded, with `-ErrorAction SilentlyContinue` or `Ignore`,
+      `2>$null`, an `$ErrorActionPreference` of `SilentlyContinue` or `Ignore` in scope, or a
+      `catch` that returns an empty answer, is a finding when its result guards a
+      `Remove-*` or a `Set-*` call, decides what is kept or reused, or becomes a count or a state
+      in a report (STY-52). So is a listing made with `-Filter` or a wildcard path there, under
+      `-ErrorAction Stop` as well.
    2. Error handling: the ERR rules, in particular `throw` in advanced functions, a missing
       `-ErrorAction Stop` inside `try`, and empty or silent `catch` blocks.
    3. Security: the SEC rules.
@@ -30,7 +36,8 @@ loaded. Every rule has an ID such as `ERR-10`; cite it.
    Do not report the code under it as a finding of that rule. Do report the comment when its reason
    is missing or no longer matches the code. A comment that names a security rule (SEC) excuses
    nothing: report the finding, and the comment. Do not propose such a comment as the fix for a
-   finding.
+   finding. Read the `Justification` of a `SuppressMessageAttribute` the same way: report an
+   attribute that has none, and one whose reason is missing, cut off, or no longer true (STY-09).
 
 ## Report
 

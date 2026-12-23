@@ -2,7 +2,7 @@
 
 Patterns for `Mock`, `Should-Invoke`, and `InModuleScope`. The rules are TST-20 to TST-24 in the
 [Pester rules](../powershell-pester.instructions.md); this guide holds the detail behind them. Every
-statement about behaviour was checked by running it on Pester 6.2.0.
+statement about behaviour was checked by running it on Pester 6.3.0.
 
 The examples use the module from the Pester rules: `ModuleName`, whose public function `Get-Thing`
 calls `Invoke-RestMethod`.
@@ -45,14 +45,16 @@ Mock -CommandName Get-Content -ModuleName ModuleName -ParameterFilter {
 ### A Failed Assertion Prints The Calls
 
 When `Should-Invoke` or `Should-NotInvoke` fails, the message lists every recorded call. `[*]` marks
-a call that matched the `-ParameterFilter`:
+a call that matched the `-ParameterFilter`, and each call ends with the file and line that made it:
 
 ```text
 Expected Get-ServiceStatus in module ModuleName to be called 2 times exactly, but was called 1 time
 Performed invocations:
-  [*] Get-ServiceStatus -Name 'alice' from C:\Repo\Tests\Get-Data.Tests.ps1:65
-  [ ] Get-ServiceStatus -Name 'bob' from C:\Repo\Tests\Get-Data.Tests.ps1:65
+  [*] Get-ServiceStatus -Name 'alice' from C:\Repo\ModuleName\Public\Get-Data.ps1:41
+  [ ] Get-ServiceStatus -Name 'bob' from C:\Repo\ModuleName\Public\Get-Data.ps1:41
 ```
+
+Pester 6.2.0 names the file and line of the `Mock` statement there, the same for every call.
 
 ### A Parameter Filter Can Use An Alias
 
@@ -99,9 +101,12 @@ It 'Returns nothing when the status service cannot be reached' {
     InModuleScope -ModuleName ModuleName -ScriptBlock {
         Mock -CommandName Get-ServiceStatus -MockWith { throw 'service unreachable' }
 
-        $result = 'Billing', 'Identity' | Get-Data -ErrorAction SilentlyContinue
+        $output = 'Billing', 'Identity' | Get-Data -ErrorAction Continue 2>&1
+        $errors = @($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+        $data = @($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
 
-        $result | Should-BeFalsy
+        $errors | Should-BeCollection -Count 2
+        $data.Count | Should-Be 0
         Should-Invoke -CommandName Get-ServiceStatus -Times 2 -Exactly
     }
 }
@@ -187,7 +192,7 @@ real. Define a mock that setup code depends on in an enclosing `BeforeAll` (TST-
 `BeforeEach` for mocks that only the tests themselves call.
 
 `Should-Invoke` counts the calls made inside the current `It`. A call made in `BeforeAll` is outside
-every `It`, so assert it with `-Scope Context`. Both were measured on Pester 6.2.0; the Pester rules
+every `It`, so assert it with `-Scope Context`. Both were measured on Pester 6.3.0; the Pester rules
 show a complete example.
 
 ## Patterns
@@ -498,8 +503,27 @@ It 'Fails when git reports that the repository does not exist' {
 
 The mock writes the output that the program would print to the file named by
 `-RedirectStandardOutput`, when the caller passed that parameter. It asks `$PesterBoundParameters`
-first: a mock body runs under the strict mode of the module that calls it, where reading the
-variable of a parameter that was not passed is an error.
+first, because under strict mode reading the variable of a parameter that was not passed is an
+error.
+
+A mock body runs under the strict mode of the place where the mock is declared, which is not
+always that of the module that calls the mocked command. Measured on Pester 6.3.0 with PowerShell
+7.6.11 and Windows PowerShell 5.1, with `Set-StrictMode -Version Latest` at the top of the module's
+`.psm1` and a mock body that reads an unassigned variable:
+
+| The mock | `Set-StrictMode -Version Latest` in the test file | The read |
+| --- | --- | --- |
+| `Mock -ModuleName` | None | No error |
+| `Mock -ModuleName` | In the top-level `BeforeAll` | Fails |
+| `Mock -ModuleName` | At the top of the file, outside any block | No error |
+| `Mock` declared inside `InModuleScope` | None | Fails |
+
+A mock declared with `-ModuleName` follows the strict mode that the blocks of the test file set,
+and the module's own does not reach it. In the first two rows the variable of an omitted parameter
+and a missing property were read with the same results. A mock declared inside `InModuleScope`
+follows the strict mode of the module. `Set-StrictMode` at the top of the test file, outside any
+block, changes nothing for a mock body. The same body can therefore pass in one place and fail in
+another, within one test file as well, and `$PesterBoundParameters.ContainsKey()` is right in each.
 
 ### A Command With Typed Parameters
 
@@ -539,7 +563,10 @@ It 'Reads the free memory through the session and closes the session' {
 
 To count the calls to a command that should still do its work, or to run the real command for some
 calls only, capture the command before the test and call it with the parameters of the mocked call.
-Pester provides those as `$PesterBoundParameters`:
+Pester provides those as `$PesterBoundParameters`. From Pester 6.3.0 the mocked command, called by
+its name in the body of a mock that has no `-ModuleName`, is the real command as well; on 6.2.0
+that call reaches the mock again and ends with a call depth overflow. The captured command works
+on both:
 
 ```powershell
 BeforeAll {
@@ -620,9 +647,9 @@ It 'Does not call the service when -WhatIf is passed' {
 
 ### The Order Of Calls
 
-Record the calls in a list that the mocks add to, then assert the count and each position.
-`Should-BeCollection @('Connect', 'Query')` cannot do this: it passes for the same items in any
-order (TST-14).
+Record the calls in a list that the mocks add to, then assert the count and each position. From
+Pester 6.3.0, `$calls | Should-BeCollection @('Connect', 'Query', 'Disconnect')` asserts the order
+as well; on 6.2.0 it passes for the same items in any order (TST-14).
 
 ```powershell
 It 'Connects before it queries and disconnects last' {
@@ -684,7 +711,7 @@ BeforeAll {
 - The mock belongs to the block that calls the function, as if the block had declared it.
 - `Mock` itself must still run in a setup block or a test, so call the function there. Called at the
   top level of a file or directly in the body of a `Describe`, it runs during discovery: Pester
-  6.2.0 reports no error, and the command is not mocked when the tests run.
+  6.3.0 reports no error, and the command is not mocked when the tests run.
 - Pester's source marks `Pester.BeforeContainer.ps1` as experimental.
 
 ## Global Mocks (Experimental)
