@@ -2,7 +2,7 @@
 
 A unit test file for functions of a module, with the module's dependencies mocked. The rules it
 follows are in the [Pester rules](../powershell-pester.instructions.md), which also contain a
-complete test file for a standalone function. The file below passes on Pester 6.2.0 under
+complete test file for a standalone function. The file below passes on Pester 6.3.0 under
 PowerShell 7.6 and Windows PowerShell 5.1.
 
 ## The Code Under Test
@@ -21,7 +21,7 @@ under the module root.
 ## The Test File
 
 ```powershell
-#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '6.2.0' }
+#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '6.3.0' }
 
 BeforeAll {
     $moduleRoot = Split-Path -Path $PSScriptRoot -Parent
@@ -117,15 +117,27 @@ Describe 'Get-Thing' -Tag 'Unit', 'Public' {
             $things[0].Name | Should-Be 'alpha'
         }
 
-        It 'Should continue processing other items when one fails' {
-            $result = Get-Thing -Name 'alpha', 'broken', 'beta' -ErrorAction SilentlyContinue
+        It 'Should go on to the names after the failed one, in order' {
+            $output = Get-Thing -Name 'alpha', 'broken', 'beta' -ErrorAction Continue 2>&1
+            $things = @($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
 
-            @($result | Where-Object { $_.State -eq 'ready' }) | Should-BeCollection -Count 2
+            $things | Should-BeCollection -Count 2
+            $things[0].Name | Should-Be 'alpha'
+            $things[1].Name | Should-Be 'beta'
+            Should-Invoke -CommandName Invoke-RestMethod -ModuleName ModuleName -Times 3 -Exactly
         }
 
         It 'Should stop at the failure when the caller passes -ErrorAction Stop' {
             { Get-Thing -Name 'broken', 'alpha' -ErrorAction Stop } |
                 Should-Throw -FullyQualifiedErrorId 'ThingReadFailed,Get-Thing'
+
+            $alphaRequest = @{
+                CommandName = 'Invoke-RestMethod'
+                ModuleName = 'ModuleName'
+                ParameterFilter = { $Uri.AbsolutePath -eq '/api/things/alpha' }
+            }
+            Should-Invoke @brokenRequest -Times 1 -Exactly
+            Should-Invoke @alphaRequest -Times 0 -Exactly
         }
     }
 
@@ -206,16 +218,20 @@ Describe 'Get-ThingUri' -Tag 'Unit', 'Private' {
 - **Validation failures.** Each case carries the message pattern that it expects. The error ID
   pattern `ParameterArgumentValidationError*` identifies a rejected argument without depending on
   message text, and `Should-NotInvoke` shows that the service was not reached.
-- **Order.** The pipeline test asserts the count and then each index, because `Should-BeCollection`
-  does not compare order (TST-14).
+- **Order.** The pipeline test asserts the count and then each index, which gives the order of
+  objects by one property. `Should-BeCollection` with the expected items compares order as well,
+  from Pester 6.3.0 (TST-14).
 - **Both pipeline paths.** Test a parameter that accepts pipeline input with a piped call and with a
   call by parameter (TST-44). A function that reduces its input to one result runs different code
   on each path, and only the piped test proves that it collects first (FUN-25).
 - **Per-item failures.** The error stream is merged into the output and the records are counted
   (TST-17). `Should-Throw` would not see this error, because a module function ignores the error
   preference that `Should-Throw` sets; with `-ErrorAction Stop` in the call it does. The test
-  between those two passes `-ErrorAction SilentlyContinue` and counts only the things that were
-  still returned.
+  between those two also passes `-ErrorAction Continue`, and asserts the order of the things that
+  were still returned and that every name was requested. The test under `Stop` has no return value
+  to assert, so it asserts the requests: one for the name that failed and none for the name after
+  it. TST-41 asks for both tests, because the function ends at its report for a caller that asked
+  to stop. None of them silences the command under test (TST-19).
 - **Performance.** `Should-BeFasterThan` sets the time limit. The scaling test compares 10 names
   with 100 and takes the best of three runs of each: measured once each, the ratio for the same
   code varied between 2 and 15. The [performance template](./performance-test-template.md)
@@ -269,9 +285,9 @@ It 'Converts <Text>' -ForEach @(@{ Text = 'alpha' }) {
 }
 ```
 
-A `-ForEach` value that is empty or `$null` stops discovery of the file with
-`Value can not be null or empty array`. That is usually a real defect: the code that builds the
-cases returned nothing. Where an empty list is legitimate, say so on the block:
+A `-ForEach` value that is empty or `$null` stops discovery of the file with `was given an empty
+array for -ForEach` or `was given $null for -ForEach`. That is usually a real defect: the code that
+builds the cases returned nothing. Where an empty list is legitimate, say so on the block:
 
 ```powershell
 It 'Reaches <Endpoint>' -ForEach $configuredEndpoints -AllowNullOrEmptyForEach {
@@ -289,4 +305,4 @@ and quotes.
 | `'Returns <Expected> for <Text>'` | The values of the keys `Expected` and `Text` |
 | `'Totals <($First + $Second)>'` | The value of the expression |
 | ``'Handles a literal `<placeholder>'`` | `Handles a literal <placeholder>` |
-| `'Uses <Missing>'`, with no such key | `Uses $null` |
+| `'Uses <Missing>'`, with no such key | `Uses <Missing>` |

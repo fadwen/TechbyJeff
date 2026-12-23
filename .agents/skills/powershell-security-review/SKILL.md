@@ -25,6 +25,13 @@ Read `.github/instructions/powershell-security.instructions.md` first, unless it
    - Input checks: SEC-11 and SEC-16 to SEC-19.
    - Code signing, where the code signs files: SEC-30 to SEC-35.
    - Transport and privilege: SEC-14 and SEC-15.
+   - Safety checks: STY-52, in `.github/instructions/powershell-style.instructions.md`; read the
+     rule and its note first. Look for a lookup whose error is discarded, with
+     `-ErrorAction SilentlyContinue` or `Ignore`, `2>$null`, an `$ErrorActionPreference` of
+     `SilentlyContinue` or `Ignore` in scope, or a `catch` that returns an empty answer, and whose
+     result decides what is removed, changed, kept, or reused, or becomes a count or a state in a
+     report. A lookup that failed reads there as "nothing found". A listing made with `-Filter`
+     or a wildcard path can do the same under `-ErrorAction Stop`.
 3. Check what the code writes. Verbose, debug, warning, and error messages, log files, and exported
    files must not contain secrets or personal data. A credential store that meets SEC-54 or SEC-55
    is the one exception. Report one that does not meet them. Read each condition from the code:
@@ -35,7 +42,10 @@ Read `.github/instructions/powershell-security.instructions.md` first, unless it
    that it runs against a test environment only: the author's word is not enough.
 4. Run PSScriptAnalyzer. Its rules `PSAvoidUsingPlainTextForPassword`,
    `PSAvoidUsingConvertToSecureStringWithPlainText`, `PSAvoidUsingUsernameAndPasswordParams`, and
-   `PSAvoidUsingInvokeExpression` cover part of this.
+   `PSAvoidUsingInvokeExpression` cover part of this. A `SuppressMessageAttribute` hides a finding
+   from that run, so list the suppressions with `Invoke-ScriptAnalyzer -SuppressedOnly` and read
+   each one that names a security rule. Report it when it has no `Justification`, or when the reason
+   is missing, cut off, or no longer true of the code.
 5. Confirm each finding by reading the full path from input to use. A pattern match alone is not a
    finding. The patterns of SEC-40 find candidates. `Add-Type -TypeDefinition` is a Medium finding
    (SEC-41).
